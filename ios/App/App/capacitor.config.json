@@ -1,0 +1,19 @@
+{
+	"appId": "ca.onlygrans.app",
+	"appName": "OnlyGrans",
+	"webDir": "dist",
+	"backgroundColor": "#f7f0e3",
+	"server": {
+		"cleartext": false
+	},
+	"ios": {
+		"contentInset": "automatic"
+	},
+	"packageClassList": [
+		"AppPlugin",
+		"FilesystemPlugin",
+		"HapticsPlugin",
+		"PreferencesPlugin",
+		"SharePlugin"
+	]
+}
