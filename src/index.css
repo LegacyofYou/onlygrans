@@ -31,6 +31,7 @@ p { margin: 6px 0 12px; }
   margin-bottom: 6px;
 }
 .btn {
+  display: inline-block; text-decoration: none;
   background: #8a5a2b; color: #fff; border: none; border-radius: 999px;
   padding: 12px 22px; cursor: pointer; font-size: 1rem; margin: 6px 8px 6px 0;
 }
@@ -66,6 +67,38 @@ textarea { min-height: 90px; resize: vertical; }
 .consent-box { border: 2px solid #8a5a2b; border-radius: 14px; padding: 16px; background: #fffdf7; margin: 12px 0; }
 .recipe-photo { border-radius: 10px; margin: 8px 0; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* Legacy of You sync link — small bubble, bottom corner, same warm palette. */
+.sync-bubble {
+  position: fixed; right: 14px; bottom: 14px; z-index: 40;
+  display: flex; align-items: center; gap: 8px;
+  max-width: min(320px, calc(100vw - 28px));
+  background: #8a5a2b; color: #fff; border: none; border-radius: 999px;
+  padding: 12px 18px; font-size: .95rem; cursor: pointer;
+  box-shadow: 0 4px 16px rgba(58, 46, 34, .35); text-align: left; line-height: 1.3;
+}
+.sync-bubble:hover { background: #6f471f; }
+.sync-dot { width: 10px; height: 10px; border-radius: 50%; background: #e8d9b0; flex: none; }
+.sync-dot.linked { background: #7fb069; }
+.sync-count { background: rgba(255, 255, 255, .22); border-radius: 999px; padding: 2px 8px; font-size: .8rem; white-space: nowrap; }
+.sync-backdrop {
+  position: fixed; inset: 0; z-index: 50;
+  background: rgba(58, 46, 34, .45);
+  display: flex; align-items: flex-end; justify-content: center;
+}
+.sync-sheet {
+  background: #fffdf7; color: #3a2e22; width: 100%; max-width: 520px;
+  max-height: 85vh; overflow-y: auto;
+  border-radius: 18px 18px 0 0; padding: 20px 20px 28px;
+  box-shadow: 0 -4px 24px rgba(58, 46, 34, .3);
+}
+.sync-sheet h2 { border: none; padding-top: 0; margin-top: 0; }
+.sync-sheet h3 { margin-top: 16px; }
+.sync-list { margin: 6px 0 12px; padding-left: 20px; }
+@media (min-width: 560px) {
+  .sync-backdrop { align-items: center; padding: 24px; }
+  .sync-sheet { border-radius: 18px; }
+}
 @media (max-width: 480px) {
   h1 { font-size: 2rem; }
   .page { padding: 0 14px 40px; }
