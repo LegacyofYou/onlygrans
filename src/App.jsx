@@ -10,6 +10,10 @@ import {
 
 const STORE_KEY = 'onlygrans-v1'
 const SAMPLE_DATE = 'December 7, 2026'
+// The live Legacy of You web app — verified live Dec 13, 2026. Sign-in and
+// account creation both happen here ("Tap to enter" on the entry page).
+const LEGACY_URL = 'https://legacyofyou.ca/'
+const LEGACY_LIFE_EMAIL = 'grandmaellen.bancroft@gmail.com'
 
 const QUEST_QUESTIONS = [
   'What is your earliest memory?',
@@ -63,6 +67,8 @@ function seed() {
     reports: [],
     blocked: [],
     consent: null, // 'allowed' | 'declined' | null
+    legacyLink: null, // { linked: true, email, date } once the family confirms the Legacy account
+    legacySyncedIds: [], // ids of items already sent to Legacy (empty until the key is connected)
   }
 }
 
@@ -139,6 +145,154 @@ function ReportButton({ reported, onReport }) {
     <button type="button" className="btn quiet" onClick={onReport}>
       Report
     </button>
+  )
+}
+
+/* ---------- Legacy of You sync link ---------- */
+/* One-way only (Jason's pick, Dec 7): OnlyGrans → Legacy, drafts only.
+   The bubble lives on every view; the panel explains the link in plain
+   words. Nothing here claims a sync has happened — items only leave the
+   waiting list once the Legacy key is connected and the send step marks
+   them sent. Until then the queue is honest: "waiting". */
+function SyncBubble({ linked, waiting, onOpen }) {
+  return (
+    <button
+      type="button"
+      className="sync-bubble"
+      onClick={onOpen}
+      aria-label="Sync your account with Legacy of You"
+    >
+      <span className={linked ? 'sync-dot linked' : 'sync-dot'} aria-hidden="true" />
+      Sync your account with Legacy of You!
+      {linked && waiting > 0 && <span className="sync-count">{waiting} waiting</span>}
+      {linked && waiting === 0 && <span className="sync-count">Linked</span>}
+    </button>
+  )
+}
+
+function SyncPanel({
+  open,
+  onClose,
+  linked,
+  link,
+  byKind,
+  onConfirm,
+  onDisconnect,
+  disconnectArmed,
+  setDisconnectArmed,
+}) {
+  if (!open) return null
+  const total = byKind('story') + byKind('recipe') + byKind('wisdom') + byKind('ping')
+  return (
+    <div className="sync-backdrop" onClick={onClose}>
+      <div
+        className="sync-sheet"
+        role="dialog"
+        aria-label="Sync with Legacy of You"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <h2>Sync with Legacy of You</h2>
+        <p>
+          OnlyGrans is the walkie-talkie. Legacy of You is the main book
+          where her life is kept. This link lets her stories, recipes and
+          wisdom travel there — as drafts.
+        </p>
+        <h3>What travels</h3>
+        <ul className="sync-list">
+          <li>Stories travel as memory drafts.</li>
+          <li>Recipes travel as memory drafts, with the story behind the dish.</li>
+          <li>Wisdom travels as journal drafts.</li>
+          <li>“I cooked this” pings travel as dated life log drafts.</li>
+        </ul>
+        <p>
+          Nothing files in Legacy until someone taps Keep inside Legacy.
+          Her voice stays here on OnlyGrans — only the words travel.
+        </p>
+
+        {!linked && (
+          <div>
+            <p>
+              <strong>Not linked yet.</strong> First, open Legacy of You and
+              sign in — or make a new account there if you do not have one.
+              Then come back here and tap the button below.
+            </p>
+            <a className="btn" href={LEGACY_URL} target="_blank" rel="noopener noreferrer">
+              Open Legacy of You
+            </a>
+            <button type="button" className="btn secondary" onClick={onConfirm}>
+              I’ve set up my Legacy account
+            </button>
+            <p className="muted small">
+              One gran, one link. You can take the link back any time — it
+              stops anything new from travelling and never deletes what is
+              already in Legacy.
+            </p>
+          </div>
+        )}
+
+        {linked && (
+          <div>
+            <p>
+              <strong>Linked — Ellen Bancroft’s Legacy life</strong>
+              <br />
+              {link.email} · linked {link.date}
+            </p>
+            <h3>Waiting to travel</h3>
+            {total === 0 ? (
+              <p>Nothing waiting right now.</p>
+            ) : (
+              <ul className="sync-list">
+                <li>
+                  {byKind('story')} {byKind('story') === 1 ? 'story' : 'stories'} → memory drafts
+                </li>
+                <li>
+                  {byKind('recipe')} {byKind('recipe') === 1 ? 'recipe' : 'recipes'} → memory drafts
+                </li>
+                <li>{byKind('wisdom')} wisdom → journal drafts</li>
+                <li>
+                  {byKind('ping')} {byKind('ping') === 1 ? 'cook ping' : 'cook pings'} → dated life log drafts
+                </li>
+              </ul>
+            )}
+            <p className="muted">
+              Nothing has been sent yet. The sending step needs the Legacy
+              key — made in Ellen’s Legacy settings, under “Connect your
+              Muse”, with both boxes ticked. Once Jason connects it,
+              everything waiting travels as drafts, a few at a time.
+            </p>
+            {!disconnectArmed ? (
+              <button type="button" className="btn secondary" onClick={() => setDisconnectArmed(true)}>
+                Disconnect
+              </button>
+            ) : (
+              <div className="consent-box">
+                <p>
+                  <strong>Take the link back?</strong> Nothing new will
+                  travel to Legacy. Nothing already in Legacy is touched or
+                  deleted.
+                </p>
+                <button type="button" className="btn" onClick={onDisconnect}>
+                  Yes, disconnect
+                </button>
+                <button type="button" className="btn secondary" onClick={() => setDisconnectArmed(false)}>
+                  Keep the link
+                </button>
+              </div>
+            )}
+            <p className="muted small">
+              Taking the link back stops future sync — it never deletes
+              anything already filed.
+            </p>
+          </div>
+        )}
+
+        <p>
+          <button type="button" className="btn secondary" onClick={onClose}>
+            Close
+          </button>
+        </p>
+      </div>
+    </div>
   )
 }
 
@@ -633,6 +787,64 @@ export default function App() {
     setView('home')
   }
 
+  /* ---------- Legacy of You sync link ---------- */
+  const [syncOpen, setSyncOpen] = useState(false)
+  const [disconnectArmed, setDisconnectArmed] = useState(false)
+
+  // Everything real on Gran's page that has not travelled to Legacy yet.
+  // Sample rows never travel. Nothing here claims a sync has happened —
+  // items only leave this list once the Legacy key is connected and the
+  // send step marks them sent.
+  const syncQueue = useMemo(() => {
+    const sent = new Set(data.legacySyncedIds || [])
+    const items = []
+    data.stories.forEach((s) => {
+      if (!s.sample && !sent.has(s.id)) items.push({ kind: 'story', id: s.id, label: s.title })
+    })
+    data.recipes.forEach((r) => {
+      if (!r.sample && !sent.has(r.id)) items.push({ kind: 'recipe', id: r.id, label: r.name })
+    })
+    data.wisdom.forEach((w) => {
+      if (!w.sample && !sent.has(w.id)) items.push({ kind: 'wisdom', id: w.id, label: w.question })
+    })
+    data.recipes.forEach((r) => {
+      r.pings.forEach((p) => {
+        if (!sent.has(p.id)) items.push({ kind: 'ping', id: p.id, label: p.name + ' cooked ' + r.name })
+      })
+    })
+    return items
+  }, [data])
+  const queueByKind = (kind) => syncQueue.filter((i) => i.kind === kind).length
+  const legacyLinked = !!(data.legacyLink && data.legacyLink.linked)
+
+  const confirmLegacyAccount = () => {
+    update((d) => ({
+      ...d,
+      legacyLink: { linked: true, email: LEGACY_LIFE_EMAIL, date: todayStr() },
+    }))
+  }
+  const disconnectLegacy = () => {
+    update((d) => ({ ...d, legacyLink: null }))
+    setDisconnectArmed(false)
+  }
+
+  const syncBubble = (
+    <SyncBubble linked={legacyLinked} waiting={syncQueue.length} onOpen={() => setSyncOpen(true)} />
+  )
+  const syncPanel = (
+    <SyncPanel
+      open={syncOpen}
+      onClose={() => setSyncOpen(false)}
+      linked={legacyLinked}
+      link={data.legacyLink || {}}
+      byKind={queueByKind}
+      onConfirm={confirmLegacyAccount}
+      onDisconnect={disconnectLegacy}
+      disconnectArmed={disconnectArmed}
+      setDisconnectArmed={setDisconnectArmed}
+    />
+  )
+
   /* ---------- Book preview view ---------- */
   if (view === 'book') {
     const bookRecipe =
@@ -684,6 +896,8 @@ export default function App() {
           </div>
         </div>
         <p className="footer">Family-only, always. No ads, no paywall — just Gran’s page and the people who love her.</p>
+        {syncBubble}
+        {syncPanel}
       </div>
     )
   }
@@ -853,13 +1067,24 @@ export default function App() {
         {settingsTab === 'account' && (
           <div>
             <h2>My page</h2>
-            <h3>Legacy sync — not yet wired in</h3>
+            <h3>Legacy sync</h3>
             <p>
-              The agreed one-way sync — OnlyGrans into Legacy of You, words
-              travel as text, voice stays here, and nothing files in Legacy
-              until someone taps Keep there — is <strong>not yet wired
-              in</strong>. Your page here is the only copy for now. When the
-              sync is built, this note will change to say it is live.
+              The link to Legacy of You lives in the small bubble at the
+              bottom of Gran’s page — “Sync your account with Legacy of
+              You!” One-way only: her stories, recipes and wisdom travel
+              to Legacy as drafts, her voice stays here, and nothing files
+              in Legacy until someone taps Keep there.
+            </p>
+            <p>
+              <strong>Right now: </strong>
+              {legacyLinked
+                ? `Linked to Ellen’s Legacy life (${data.legacyLink.email}). ${syncQueue.length} ${syncQueue.length === 1 ? 'thing' : 'things'} waiting to travel — nothing has been sent yet, the sending step still needs the Legacy key from Ellen’s Legacy settings.`
+                : 'Not linked yet — tap the bubble to connect.'}
+            </p>
+            <p>
+              <button type="button" className="btn" onClick={() => { setView('home'); setSyncOpen(true) }}>
+                Open the sync bubble
+              </button>
             </p>
             <h3>Delete my page</h3>
             <p>
@@ -896,6 +1121,8 @@ export default function App() {
           </button>
         </p>
         <p className="footer">Family-only, always. No ads, no paywall — just Gran’s page and the people who love her.</p>
+        {syncBubble}
+        {syncPanel}
       </div>
     )
   }
@@ -1273,6 +1500,8 @@ export default function App() {
         <br />
         <button type="button" className="btn quiet" onClick={() => setView('settings')}>Settings</button>
       </p>
+      {syncBubble}
+      {syncPanel}
     </div>
   )
 }
