@@ -8,12 +8,34 @@ import {
   startLiveTranscription,
 } from './native-bridge.js'
 
+/* Store v2 — one store, one gran per page.
+   Every granny has her own account on this device: her own page, her own
+   walkie-talkie, her own link to Legacy of You. Accounts live in
+   localStorage on this device only (see the build note) — the backend
+   accounts stage is next, not this build. */
 const STORE_KEY = 'onlygrans-v1'
+const PENDING_LOGIN_KEY = 'onlygrans-pending-login'
 const SAMPLE_DATE = 'December 7, 2026'
 // The live Legacy of You web app — verified live Dec 13, 2026. Sign-in and
 // account creation both happen here ("Tap to enter" on the entry page).
 const LEGACY_URL = 'https://legacyofyou.ca/'
-const LEGACY_LIFE_EMAIL = 'grandmaellen.bancroft@gmail.com'
+const ELLEN_EMAIL = 'grandmaellen.bancroft@gmail.com'
+
+/* --- Legacy sign-in handoff ("Log in with Legacy of You") ---
+   One login, no second login: a gran signs in once on Legacy of You and
+   that same login opens her page here. The OnlyGrans side is fully built
+   below (startLegacyLogin + the return handler in the App effect). The
+   Legacy side is NOT built yet — Legacy must issue the handoff token
+   (endpoint, token shape and rules are specced in
+   files/ONLYGRANS-MULTI-GRAN-BUILD-NOTE.md). Until it ships,
+   LEGACY_SSO_READY stays false and the button shows the honest state
+   instead of redirecting. Nothing here pretends a tap already logs her
+   into Legacy. */
+const LEGACY_SSO_READY = false
+// TODO (Legacy track): set the real login path here when Legacy ships the
+// handoff — the login entry that accepts return_to + state and returns a
+// legacy_token. Do not guess it; the build note specs what Legacy must do.
+const LEGACY_LOGIN_URL = LEGACY_URL
 
 const QUEST_QUESTIONS = [
   'What is your earliest memory?',
@@ -28,7 +50,8 @@ const QUEST_QUESTIONS = [
   'What advice would you give your younger self?',
 ]
 
-function seed() {
+/* One gran's page content (stories, recipes, wisdom, and the rest). */
+function seedPage() {
   return {
     stories: [
       {
@@ -69,18 +92,87 @@ function seed() {
     consent: null, // 'allowed' | 'declined' | null
     legacyLink: null, // { linked: true, email, date } once the family confirms the Legacy account
     legacySyncedIds: [], // ids of items already sent to Legacy (empty until the key is connected)
+    legacySession: null, // { token, email, lifeId, expiresAt, obtainedAt } once the Legacy handoff returns
   }
+}
+
+/* A brand-new granny's page: empty. No sample rows — only Ellen is seeded. */
+function emptyPage() {
+  return {
+    stories: [],
+    recipes: [],
+    wisdom: [],
+    questions: [],
+    drafts: [],
+    invites: [],
+    feedback: [],
+    reports: [],
+    blocked: [],
+    consent: null,
+    legacyLink: null,
+    legacySyncedIds: [],
+    legacySession: null,
+  }
+}
+
+/* Ellen Bancroft — the first and only seeded gran. Her page carries exactly
+   the three facts Jason allows: her name, she is his grandmother, and she
+   is why Legacy of You exists. Nothing else about her is invented. */
+function ellenGran() {
+  return {
+    id: 'ellen-bancroft',
+    name: 'Ellen Bancroft',
+    pin: null, // the family sets her 4-digit entry code; until then her page opens straight from the door
+    legacyEmail: ELLEN_EMAIL,
+    created: SAMPLE_DATE,
+    ...seedPage(),
+  }
+}
+
+function seedStore() {
+  return { version: 2, grans: [ellenGran()], activeGranId: null }
 }
 
 function load() {
   try {
     const raw = localStorage.getItem(STORE_KEY)
-    if (!raw) return seed()
+    if (!raw) return seedStore()
     const parsed = JSON.parse(raw)
-    return { ...seed(), ...parsed }
+    // Already v2: one store, one gran per page.
+    if (parsed && Array.isArray(parsed.grans)) {
+      return {
+        version: 2,
+        grans: parsed.grans
+          .filter((g) => g && g.id && g.name)
+          .map((g) => ({ ...emptyPage(), ...g })),
+        activeGranId: parsed.activeGranId || null,
+      }
+    }
+    // v1 flat store (Ellen only): wrap her page into a gran, unchanged.
+    if (parsed && Array.isArray(parsed.stories)) {
+      const ellen = {
+        id: 'ellen-bancroft',
+        name: 'Ellen Bancroft',
+        pin: null,
+        legacyEmail: ELLEN_EMAIL,
+        created: SAMPLE_DATE,
+        ...seedPage(),
+        ...parsed,
+      }
+      return { version: 2, grans: [ellen], activeGranId: null }
+    }
+    return seedStore()
   } catch {
-    return seed()
+    return seedStore()
   }
+}
+
+/* Stable empty page for the door views, so every hook below can run
+   unconditionally even when no granny is open. */
+const EMPTY_PAGE = emptyPage()
+
+function firstName(gran) {
+  return (gran.name || 'Gran').split(' ')[0]
 }
 
 function todayStr() {
@@ -107,6 +199,16 @@ function uid() {
 
 function token() {
   return Math.random().toString(36).slice(2, 10) + Math.random().toString(36).slice(2, 10)
+}
+
+function sessionValid(gran) {
+  return !!(
+    gran &&
+    gran.legacySession &&
+    gran.legacySession.token &&
+    gran.legacySession.expiresAt &&
+    gran.legacySession.expiresAt > Date.now()
+  )
 }
 
 /* Drawn placeholder QR — a fixed pattern of squares, not a scannable code. */
@@ -148,12 +250,12 @@ function ReportButton({ reported, onReport }) {
   )
 }
 
-/* ---------- Legacy of You sync link ---------- */
+/* ---------- Legacy of You sync link (per gran) ---------- */
 /* One-way only (Jason's pick, Dec 7): OnlyGrans → Legacy, drafts only.
-   The bubble lives on every view; the panel explains the link in plain
-   words. Nothing here claims a sync has happened — items only leave the
-   waiting list once the Legacy key is connected and the send step marks
-   them sent. Until then the queue is honest: "waiting". */
+   The bubble lives on every view of a gran's page; the panel explains the
+   link in plain words. Nothing here claims a sync has happened — items
+   only leave the waiting list once the Legacy key is connected and the
+   send step marks them sent. Until then the queue is honest: "waiting". */
 function SyncBubble({ linked, waiting, onOpen }) {
   return (
     <button
@@ -173,9 +275,13 @@ function SyncBubble({ linked, waiting, onOpen }) {
 function SyncPanel({
   open,
   onClose,
+  gran,
   linked,
   link,
   byKind,
+  emailDraft,
+  setEmailDraft,
+  emailError,
   onConfirm,
   onDisconnect,
   disconnectArmed,
@@ -183,6 +289,7 @@ function SyncPanel({
 }) {
   if (!open) return null
   const total = byKind('story') + byKind('recipe') + byKind('wisdom') + byKind('ping')
+  const name = firstName(gran)
   return (
     <div className="sync-backdrop" onClick={onClose}>
       <div
@@ -194,7 +301,7 @@ function SyncPanel({
         <h2>Sync with Legacy of You</h2>
         <p>
           OnlyGrans is the walkie-talkie. Legacy of You is the main book
-          where her life is kept. This link lets her stories, recipes and
+          where {name}’s life is kept. This link lets her stories, recipes and
           wisdom travel there — as drafts.
         </p>
         <h3>What travels</h3>
@@ -208,6 +315,12 @@ function SyncPanel({
           Nothing files in Legacy until someone taps Keep inside Legacy.
           Her voice stays here on OnlyGrans — only the words travel.
         </p>
+        {sessionValid(gran) && (
+          <p className="success">
+            Signed in with Legacy as {gran.legacySession.email} — one login
+            opens her page here and her Legacy book.
+          </p>
+        )}
 
         {!linked && (
           <div>
@@ -219,6 +332,15 @@ function SyncPanel({
             <a className="btn" href={LEGACY_URL} target="_blank" rel="noopener noreferrer">
               Open Legacy of You
             </a>
+            <label htmlFor="sync-email">Her Legacy of You email</label>
+            <input
+              id="sync-email"
+              type="text"
+              value={emailDraft}
+              onChange={(e) => setEmailDraft(e.target.value)}
+              placeholder="The email on her Legacy of You account"
+            />
+            {emailError && <p className="error">{emailError}</p>}
             <button type="button" className="btn secondary" onClick={onConfirm}>
               I’ve set up my Legacy account
             </button>
@@ -233,7 +355,7 @@ function SyncPanel({
         {linked && (
           <div>
             <p>
-              <strong>Linked — Ellen Bancroft’s Legacy life</strong>
+              <strong>Linked — {gran.name}’s Legacy life</strong>
               <br />
               {link.email} · linked {link.date}
             </p>
@@ -256,7 +378,7 @@ function SyncPanel({
             )}
             <p className="muted">
               Nothing has been sent yet. The sending step needs the Legacy
-              key — made in Ellen’s Legacy settings, under “Connect your
+              key — made in {name}’s Legacy settings, under “Connect your
               Muse”, with both boxes ticked. Once Jason connects it,
               everything waiting travels as drafts, a few at a time.
             </p>
@@ -296,15 +418,87 @@ function SyncPanel({
   )
 }
 
+/* ---------- The 4-digit family code (interim login) ---------- */
+/* Gran never remembers a password. The family sets a 4-digit code once —
+   written down, or kept in the family chat — and Gran taps those 4
+   numbers to open her page. This is the login until "Log in with Legacy
+   of You" goes live; then the Legacy sign-in takes its place. */
+function PinPad({ value, onChange, onComplete, disabled }) {
+  const press = (d) => {
+    if (disabled) return
+    const next = (value + d).slice(0, 4)
+    onChange(next)
+    if (next.length === 4) onComplete(next)
+  }
+  return (
+    <div>
+      <div className="pin-dots" aria-label={'Code entered: ' + value.length + ' of 4 digits'}>
+        {[0, 1, 2, 3].map((i) => (
+          <span key={i} className={i < value.length ? 'pin-dot filled' : 'pin-dot'} aria-hidden="true" />
+        ))}
+      </div>
+      <div className="pin-keys">
+        {['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'].map((d) => (
+          <button key={d} type="button" className="pin-key" disabled={disabled} onClick={() => press(d)}>
+            {d}
+          </button>
+        ))}
+        <button type="button" className="pin-key wide" disabled={disabled} onClick={() => onChange('')}>
+          Clear
+        </button>
+      </div>
+    </div>
+  )
+}
+
+/* ---------- "Log in with Legacy of You" — honest coming state ---------- */
+/* One login, no second login: she signs in once on Legacy of You and that
+   same login opens her page here. The Legacy side of the handoff is not
+   built yet, so this box says so plainly — it never pretends the tap
+   already signed her into Legacy. */
+function SsoComingBox({ onContinue }) {
+  return (
+    <div className="consent-box" role="status">
+      <h3>Log in with Legacy of You — coming soon</h3>
+      <p>
+        One login, no second login: she will sign in once on Legacy of You
+        and that same login will open her page here — no re-typing, no
+        second password.
+      </p>
+      <p>
+        The Legacy side of this sign-in is not built yet, so it does not
+        work today. For now, her login stays on this device — the 4-digit
+        family code below.
+      </p>
+      {onContinue && (
+        <button type="button" className="btn secondary" onClick={onContinue}>
+          Continue on this device for now
+        </button>
+      )}
+    </div>
+  )
+}
+
 export default function App() {
-  const [data, setData] = useState(load)
-  const [view, setView] = useState('home') // 'home' | 'book' | 'settings'
+  const [store, setStore] = useState(load)
+  const [view, setView] = useState(store.activeGranId ? 'home' : 'door') // 'door' | 'add-gran' | 'home' | 'book' | 'settings'
   const [bookRecipeId, setBookRecipeId] = useState(null)
   const [settingsTab, setSettingsTab] = useState('privacy')
   const [deleteArmed, setDeleteArmed] = useState(false)
+  const [removeArmed, setRemoveArmed] = useState(false)
   const [voiceNote, setVoiceNote] = useState({})
   // Personal Voice (native iOS only) — 'unknown' until the native side is asked.
   const [personalVoice, setPersonalVoice] = useState({ status: 'unknown', hasPersonalVoice: false })
+  // Door / entry state
+  const [entryGranId, setEntryGranId] = useState(null)
+  const [pinDigits, setPinDigits] = useState('')
+  const [pinError, setPinError] = useState('')
+  const [ssoInfo, setSsoInfo] = useState(false)
+  const [doorNotice, setDoorNotice] = useState('')
+  const [pinBannerDismissed, setPinBannerDismissed] = useState(false)
+
+  const gran = store.grans.find((g) => g.id === store.activeGranId) || null
+  const data = gran || EMPTY_PAGE
 
   useEffect(() => {
     // Ask the native shell once, on the web this stays 'unsupported'.
@@ -315,15 +509,79 @@ export default function App() {
     })
   }, [])
 
+  /* --- Legacy sign-in handoff: the return leg ---
+     Legacy redirects back here with ?legacy_token=…&state=… after Gran
+     signs in (or makes an account) there. We check the state we stored
+     before sending her off, save the session on HER gran only, and scrub
+     the token out of the address bar. A bad state, a missing gran, or a
+     Legacy error is a plain-words notice on the door — never a silent
+     sign-in, never a faked one. Until Legacy ships its side, this never
+     fires in practice; the code is real and waiting, not a demo. */
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    const err = params.get('legacy_error')
+    const tok = params.get('legacy_token')
+    if (!err && !tok) return
+    const cleanUrl = () => {
+      try {
+        window.history.replaceState({}, '', window.location.pathname)
+      } catch {}
+    }
+    if (err) {
+      setDoorNotice('Legacy sign-in didn’t finish — please try again.')
+      setView('door')
+      cleanUrl()
+      return
+    }
+    let pending = null
+    try {
+      pending = JSON.parse(sessionStorage.getItem(PENDING_LOGIN_KEY) || 'null')
+    } catch {}
+    const state = params.get('state')
+    const granId = params.get('gran') || (pending && pending.granId)
+    const target = store.grans.find((g) => g.id === granId)
+    if (!pending || !state || pending.state !== state || !target) {
+      setDoorNotice('That sign-in didn’t come back right — please try again.')
+      setView('door')
+      cleanUrl()
+      return
+    }
+    const session = {
+      token: tok,
+      email: params.get('legacy_email') || target.legacyEmail || '',
+      lifeId: params.get('legacy_life') || null,
+      expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000,
+      obtainedAt: nowStr(),
+    }
+    try {
+      sessionStorage.removeItem(PENDING_LOGIN_KEY)
+    } catch {}
+    setStore((s) => ({
+      ...s,
+      grans: s.grans.map((g) => (g.id === granId ? { ...g, legacySession: session } : g)),
+      activeGranId: granId,
+    }))
+    setEntryGranId(null)
+    setSsoInfo(false)
+    setView('home')
+    cleanUrl()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   useEffect(() => {
     try {
-      localStorage.setItem(STORE_KEY, JSON.stringify(data))
+      localStorage.setItem(STORE_KEY, JSON.stringify(store))
     } catch {
       /* storage full (e.g. large recipe photos) — keep the page working */
     }
-  }, [data])
+  }, [store])
 
-  const update = (fn) => setData((d) => fn(d))
+  /* Apply fn to the open gran's page; a no-op when no gran is open. */
+  const update = (fn) =>
+    setStore((s) => ({
+      ...s,
+      grans: s.grans.map((g) => (g.id === s.activeGranId ? fn(g) : g)),
+    }))
   const isReported = (kind, targetId) =>
     data.reports.some((r) => r.kind === kind && r.targetId === targetId)
   const addReport = (kind, targetId) =>
@@ -347,6 +605,147 @@ export default function App() {
   }, [nextQuest])
 
   const latestRealStory = [...data.stories].reverse().find((s) => !s.sample)
+
+  /* ---------- Opening a gran's page ---------- */
+  const enterGran = (g) => {
+    setStore((s) => ({ ...s, activeGranId: g.id }))
+    setEntryGranId(null)
+    setPinDigits('')
+    setPinError('')
+    setSsoInfo(false)
+    setDoorNotice('')
+    setPinBannerDismissed(false)
+    setView('home')
+  }
+
+  const openGran = (g) => {
+    setPinDigits('')
+    setPinError('')
+    setSsoInfo(false)
+    setDoorNotice('')
+    // Already signed in with Legacy? One tap and she's in — that's the login.
+    if (sessionValid(g)) {
+      enterGran(g)
+      return
+    }
+    // A family code stands guard on her page — ask for it first.
+    if (g.pin) {
+      setEntryGranId(g.id)
+      setView('door')
+      return
+    }
+    // No code set yet (Ellen, until the family sets one) — straight in,
+    // and her page will gently ask the family to set one.
+    enterGran(g)
+  }
+
+  const switchGran = () => {
+    setStore((s) => ({ ...s, activeGranId: null }))
+    setEntryGranId(null)
+    setPinDigits('')
+    setPinError('')
+    setSsoInfo(false)
+    setView('door')
+  }
+
+  const tryPin = (code) => {
+    const g = store.grans.find((x) => x.id === entryGranId)
+    if (!g) return
+    if (code === g.pin) {
+      enterGran(g)
+    } else {
+      setPinError('That code doesn’t match — try again, or ask the family.')
+      setPinDigits('')
+    }
+  }
+
+  /* ---------- "Log in with Legacy of You" ----------
+     Stores the pending login, then — once LEGACY_SSO_READY is true —
+     sends Gran to the Legacy login with a return URL. Until the Legacy
+     side ships, the flag is false and we show the honest coming state
+     instead of redirecting anywhere. */
+  const startLegacyLogin = (g) => {
+    const state = token()
+    try {
+      sessionStorage.setItem(
+        PENDING_LOGIN_KEY,
+        JSON.stringify({ state, granId: g.id, at: Date.now() })
+      )
+    } catch {}
+    if (!LEGACY_SSO_READY) {
+      setSsoInfo(true)
+      return
+    }
+    const returnTo =
+      window.location.origin + window.location.pathname + '?legacy_auth=1'
+    window.location.href =
+      LEGACY_LOGIN_URL +
+      '?return_to=' +
+      encodeURIComponent(returnTo) +
+      '&state=' +
+      state +
+      '&gran=' +
+      encodeURIComponent(g.id)
+  }
+
+  const signOutLegacy = () => {
+    update((d) => ({ ...d, legacySession: null }))
+  }
+
+  /* ---------- Add a granny (family-side) ---------- */
+  const [addName, setAddName] = useState('')
+  const [addEmail, setAddEmail] = useState('')
+  const [addCode, setAddCode] = useState('')
+  const [addCode2, setAddCode2] = useState('')
+  const [addError, setAddError] = useState('')
+
+  const createGran = (e) => {
+    e.preventDefault()
+    setAddError('')
+    if (!addName.trim()) {
+      setAddError('Give her a name first — that’s what her page is called.')
+      return
+    }
+    if (!/^\d{4}$/.test(addCode)) {
+      setAddError('Her entry code needs to be 4 numbers.')
+      return
+    }
+    if (addCode !== addCode2) {
+      setAddError('The two codes don’t match — type the same 4 numbers twice.')
+      return
+    }
+    if (addEmail.trim() && !addEmail.includes('@')) {
+      setAddError('That Legacy email doesn’t look right — it needs an @ in it.')
+      return
+    }
+    const g = {
+      ...emptyPage(),
+      id: uid(),
+      name: addName.trim(),
+      pin: addCode,
+      legacyEmail: addEmail.trim(),
+      legacySession: null,
+      created: todayStr(),
+    }
+    setStore((s) => ({ ...s, grans: [...s.grans, g], activeGranId: g.id }))
+    setAddName('')
+    setAddEmail('')
+    setAddCode('')
+    setAddCode2('')
+    setEntryGranId(null)
+    setView('home')
+  }
+
+  const removeGran = (id) => {
+    setStore((s) => ({
+      ...s,
+      grans: s.grans.filter((g) => g.id !== id),
+      activeGranId: s.activeGranId === id ? null : s.activeGranId,
+    }))
+    setRemoveArmed(false)
+    setDeleteArmed(false)
+    setView('door')
+  }
 
   /* ---------- For Gran (press and talk) ---------- */
   const [granTitle, setGranTitle] = useState('')
@@ -721,7 +1120,7 @@ export default function App() {
   const [exportSuccess, setExportSuccess] = useState('')
   const exportAll = () => {
     const bundle = {
-      gran: 'Ellen Bancroft',
+      gran: gran.name,
       exported: nowStr(),
       stories: data.stories,
       recipes: data.recipes,
@@ -736,7 +1135,8 @@ export default function App() {
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = 'ellens-page-export.json'
+    a.download =
+      'onlygrans-' + gran.name.toLowerCase().replace(/[^a-z0-9]+/g, '-') + '-export.json'
     document.body.appendChild(a)
     a.click()
     a.remove()
@@ -778,18 +1178,24 @@ export default function App() {
     }
   }
 
+  /* Wipe this gran's page content (stories, recipes, wisdom, questions,
+     drafts, invites, feedback, Legacy link and sign-in) and start her page
+     again. Ellen restarts with her sample page; a new granny restarts
+     empty. The account itself — her name and her family code — stays. */
   const deletePage = () => {
-    try {
-      localStorage.removeItem(STORE_KEY)
-    } catch {}
-    setData(seed())
+    update((d) => {
+      const fresh = d.id === 'ellen-bancroft' ? seedPage() : emptyPage()
+      return { ...d, ...fresh }
+    })
     setDeleteArmed(false)
     setView('home')
   }
 
-  /* ---------- Legacy of You sync link ---------- */
+  /* ---------- Legacy of You sync link (per gran) ---------- */
   const [syncOpen, setSyncOpen] = useState(false)
   const [disconnectArmed, setDisconnectArmed] = useState(false)
+  const [syncEmail, setSyncEmail] = useState('')
+  const [syncEmailError, setSyncEmailError] = useState('')
 
   // Everything real on Gran's page that has not travelled to Legacy yet.
   // Sample rows never travel. Nothing here claims a sync has happened —
@@ -817,10 +1223,23 @@ export default function App() {
   const queueByKind = (kind) => syncQueue.filter((i) => i.kind === kind).length
   const legacyLinked = !!(data.legacyLink && data.legacyLink.linked)
 
+  const openSync = () => {
+    setSyncEmail(gran ? gran.legacyEmail || '' : '')
+    setSyncEmailError('')
+    setSyncOpen(true)
+  }
+
   const confirmLegacyAccount = () => {
+    const email = syncEmail.trim()
+    if (!email || !email.includes('@')) {
+      setSyncEmailError('Her Legacy of You email needs an @ in it.')
+      return
+    }
+    setSyncEmailError('')
     update((d) => ({
       ...d,
-      legacyLink: { linked: true, email: LEGACY_LIFE_EMAIL, date: todayStr() },
+      legacyEmail: email,
+      legacyLink: { linked: true, email, date: todayStr() },
     }))
   }
   const disconnectLegacy = () => {
@@ -828,22 +1247,228 @@ export default function App() {
     setDisconnectArmed(false)
   }
 
-  const syncBubble = (
-    <SyncBubble linked={legacyLinked} waiting={syncQueue.length} onOpen={() => setSyncOpen(true)} />
-  )
-  const syncPanel = (
+  const syncBubble = gran ? (
+    <SyncBubble linked={legacyLinked} waiting={syncQueue.length} onOpen={openSync} />
+  ) : null
+  const syncPanel = gran ? (
     <SyncPanel
       open={syncOpen}
       onClose={() => setSyncOpen(false)}
+      gran={gran}
       linked={legacyLinked}
       link={data.legacyLink || {}}
       byKind={queueByKind}
+      emailDraft={syncEmail}
+      setEmailDraft={setSyncEmail}
+      emailError={syncEmailError}
       onConfirm={confirmLegacyAccount}
       onDisconnect={disconnectLegacy}
       disconnectArmed={disconnectArmed}
       setDisconnectArmed={setDisconnectArmed}
     />
-  )
+  ) : null
+
+  /* ---------- Entry-code change (family, in Settings) ---------- */
+  const [codeCurrent, setCodeCurrent] = useState('')
+  const [codeNew, setCodeNew] = useState('')
+  const [codeNew2, setCodeNew2] = useState('')
+  const [codeError, setCodeError] = useState('')
+  const [codeSuccess, setCodeSuccess] = useState('')
+
+  const saveCode = (e) => {
+    e.preventDefault()
+    setCodeError('')
+    setCodeSuccess('')
+    if (gran.pin && codeCurrent !== gran.pin) {
+      setCodeError('That’s not her current code — ask the family.')
+      return
+    }
+    if (!/^\d{4}$/.test(codeNew)) {
+      setCodeNew('')
+      setCodeNew2('')
+      setCodeError('The new code needs to be 4 numbers.')
+      return
+    }
+    if (codeNew !== codeNew2) {
+      setCodeError('The two new codes don’t match — type the same 4 numbers twice.')
+      return
+    }
+    update((d) => ({ ...d, pin: codeNew }))
+    setCodeCurrent('')
+    setCodeNew('')
+    setCodeNew2('')
+    setPinBannerDismissed(true)
+    setCodeSuccess('Her family code is set. Write it down or keep it in the family chat.')
+  }
+
+  /* ---------- Front door ---------- */
+  const entryGran = store.grans.find((g) => g.id === entryGranId) || null
+
+  if (!gran) {
+    if (view === 'add-gran') {
+      return (
+        <div className="page">
+          <p className="eyebrow">OnlyGrans — every granny has her own page</p>
+          <h1>Add a granny</h1>
+          <p>
+            The family makes her page. She is the boss of her own page — her
+            stories, her recipes, her wisdom, her walkie-talkie, her link to
+            Legacy of You.
+          </p>
+          <form onSubmit={createGran}>
+            <label htmlFor="add-name">Her name</label>
+            <input
+              id="add-name"
+              type="text"
+              value={addName}
+              onChange={(e) => setAddName(e.target.value)}
+              placeholder="Gran’s name"
+            />
+            <label htmlFor="add-email">Her Legacy of You email (if she has one yet)</label>
+            <input
+              id="add-email"
+              type="text"
+              value={addEmail}
+              onChange={(e) => setAddEmail(e.target.value)}
+              placeholder="The email on her Legacy of You account"
+            />
+            <p className="muted small">
+              No Legacy account yet? Leave this blank — she can make one when
+              she signs in, and the link gets set from the sync bubble on her
+              page.
+            </p>
+            <label htmlFor="add-code">Her 4-digit family code</label>
+            <input
+              id="add-code"
+              type="text"
+              inputMode="numeric"
+              autoComplete="off"
+              maxLength={4}
+              value={addCode}
+              onChange={(e) => setAddCode(e.target.value.replace(/\D/g, '').slice(0, 4))}
+              placeholder="4 numbers"
+            />
+            <label htmlFor="add-code2">Same 4 numbers again</label>
+            <input
+              id="add-code2"
+              type="text"
+              inputMode="numeric"
+              autoComplete="off"
+              maxLength={4}
+              value={addCode2}
+              onChange={(e) => setAddCode2(e.target.value.replace(/\D/g, '').slice(0, 4))}
+              placeholder="4 numbers again"
+            />
+            <p className="muted small">
+              The family sets this code once — write it down or keep it in
+              the family chat. Gran taps these 4 numbers to open her page.
+              No password for her to remember. One day this code goes away
+              and her Legacy of You sign-in opens her page instead.
+            </p>
+            {addError && <p className="error">{addError}</p>}
+            <button type="submit" className="btn">Make her page</button>
+            <button type="button" className="btn secondary" onClick={() => setView('door')}>
+              Back to all grannies
+            </button>
+          </form>
+          <p className="footer">Family-only, always. No ads, no paywall — just Gran’s page and the people who love her.</p>
+        </div>
+      )
+    }
+
+    return (
+      <div className="page">
+        <p className="eyebrow">OnlyGrans — every granny has her own page</p>
+        <img className="hero-img" src="/hero-kitchen-table.webp" alt="A warm kitchen table with a teapot, cups, flowers, and a stack of recipe cards in morning light" />
+        <h1>Who’s cooking today?</h1>
+        <p>
+          Every granny has her own page, her own walkie-talkie, and her own
+          link to Legacy of You. Tap her name to open her page. Family-only,
+          free forever.
+        </p>
+        {doorNotice && <p className="error">{doorNotice}</p>}
+
+        {entryGran ? (
+          <div>
+            <h2>{entryGran.name}</h2>
+            <p>
+              {sessionValid(entryGran)
+                ? 'Signed in with Legacy — one tap and she’s in.'
+                : 'How does she open her page?'}
+            </p>
+            <button type="button" className="btn" onClick={() => startLegacyLogin(entryGran)}>
+              Log in with Legacy of You
+            </button>
+            {ssoInfo && <SsoComingBox onContinue={() => setSsoInfo(false)} />}
+            {!ssoInfo && entryGran.pin && (
+              <div>
+                <h3>Or use her 4-digit family code</h3>
+                <p className="muted">Gran taps her 4 numbers — no password to remember.</p>
+                <PinPad value={pinDigits} onChange={setPinDigits} onComplete={tryPin} disabled={false} />
+                {pinError && <p className="error">{pinError}</p>}
+              </div>
+            )}
+            {!ssoInfo && !entryGran.pin && (
+              <div>
+                <p>No family code set for {firstName(entryGran)} yet — her page opens straight from here.</p>
+                <button type="button" className="btn" onClick={() => enterGran(entryGran)}>
+                  Open {firstName(entryGran)}’s page
+                </button>
+              </div>
+            )}
+            <p>
+              <button type="button" className="btn secondary" onClick={() => { setEntryGranId(null); setSsoInfo(false); setPinDigits(''); setPinError('') }}>
+                Back to all grannies
+              </button>
+            </p>
+          </div>
+        ) : (
+          <div>
+            {store.grans.length === 0 ? (
+              <p>No grannies yet — add the first one below.</p>
+            ) : (
+              <div className="gran-grid">
+                {store.grans.map((g) => (
+                  <div className="card gran-card" key={g.id}>
+                    <h3>{g.name}</h3>
+                    <p className="muted small">
+                      {g.stories.filter((s) => !s.sample).length} stories ·{' '}
+                      {g.recipes.filter((r) => !r.sample).length} recipes ·{' '}
+                      {g.wisdom.filter((w) => !w.sample).length} wisdom
+                    </p>
+                    <p className="small">
+                      {sessionValid(g) ? (
+                        <span className="success">Signed in with Legacy</span>
+                      ) : g.legacyLink && g.legacyLink.linked ? (
+                        <span>Legacy linked — not signed in here yet</span>
+                      ) : (
+                        <span className="muted">Legacy not linked yet</span>
+                      )}
+                    </p>
+                    <button type="button" className="btn" onClick={() => openGran(g)}>
+                      Open {firstName(g)}’s page
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            <p>
+              <button type="button" className="btn secondary" onClick={() => setView('add-gran')}>
+                Add a granny
+              </button>
+            </p>
+            <p className="muted small">
+              In this early build, granny accounts live on this device — the
+              family sets them up here, and they don’t travel to another
+              phone yet. Legacy sign-in (“Log in with Legacy of You”) is
+              coming next.
+            </p>
+          </div>
+        )}
+        <p className="footer">Family-only, always. No ads, no paywall — just Gran’s page and the people who love her.</p>
+      </div>
+    )
+  }
 
   /* ---------- Book preview view ---------- */
   if (view === 'book') {
@@ -929,7 +1554,7 @@ export default function App() {
         {settingsTab === 'privacy' && (
           <div>
             <h2>Privacy policy</h2>
-            <p className="muted">Plain words, no legal fog. Last updated December 8, 2026.</p>
+            <p className="muted">Plain words, no legal fog. Last updated December 13, 2026.</p>
             <h3>What OnlyGrans collects</h3>
             <p>
               Only what your family puts on Gran’s page: stories, recipes,
@@ -937,6 +1562,16 @@ export default function App() {
               recordings and their transcripts, feedback notes, and
               counts-only numbers (how many stories, recipes, and pieces of
               wisdom are on the page). That is all.
+            </p>
+            <h3>Granny accounts</h3>
+            <p>
+              Every granny has her own account and her own page. The family
+              sets up each account on this device, with a 4-digit family
+              code Gran taps to open her page — no password for her to
+              remember. In this early build, accounts live on this device
+              only; they don’t travel to another phone yet. “Log in with
+              Legacy of You” is coming next: one login that opens her page
+              here and her Legacy of You account, with no second password.
             </p>
             <h3>Who receives it</h3>
             <p>
@@ -950,9 +1585,10 @@ export default function App() {
             <p>
               Everything stays on this page until the family deletes it. Use
               “Delete my page” in the My page tab to remove this device’s
-              copy. In this early build your page lives on this device only;
-              when the family backend arrives, deletion will cover the
-              server copy too, and this policy will say so plainly.
+              copy of Gran’s page. In this early build your page lives on
+              this device only; when the family backend arrives, deletion
+              will cover the server copy too, and this policy will say so
+              plainly.
             </p>
             <h3>No ads, no sale of data</h3>
             <p>
@@ -1066,7 +1702,87 @@ export default function App() {
 
         {settingsTab === 'account' && (
           <div>
-            <h2>My page</h2>
+            <h2>My page — {gran.name}</h2>
+            <h3>Your login</h3>
+            {sessionValid(gran) ? (
+              <div>
+                <p>
+                  <strong>Signed in with Legacy as {gran.legacySession.email}.</strong>{' '}
+                  One login opens this page and her Legacy book.
+                </p>
+                <button type="button" className="btn secondary" onClick={signOutLegacy}>
+                  Log out of Legacy on this device
+                </button>
+              </div>
+            ) : (
+              <div>
+                <p>
+                  Not signed in with Legacy yet. “Log in with Legacy of You”
+                  is coming — one login, no second password. For now, her
+                  login stays on this device: the 4-digit family code below.
+                </p>
+                <button type="button" className="btn" onClick={() => startLegacyLogin(gran)}>
+                  Log in with Legacy of You
+                </button>
+                {ssoInfo && <SsoComingBox />}
+              </div>
+            )}
+            <h3>{gran.pin ? 'Change' : 'Set'} {firstName(gran)}’s 4-digit family code</h3>
+            <p className="muted small">
+              The family sets this code once — write it down or keep it in the
+              family chat. Gran taps these 4 numbers to open her page. No
+              password for her to remember. One day this code goes away and
+              her Legacy of You sign-in opens her page instead.
+            </p>
+            <form onSubmit={saveCode}>
+              {gran.pin && (
+                <div>
+                  <label htmlFor="code-current">Her current code</label>
+                  <input
+                    id="code-current"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    maxLength={4}
+                    value={codeCurrent}
+                    onChange={(e) => setCodeCurrent(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                    placeholder="4 numbers"
+                  />
+                </div>
+              )}
+              <label htmlFor="code-new">New code — 4 numbers</label>
+              <input
+                id="code-new"
+                type="text"
+                inputMode="numeric"
+                autoComplete="off"
+                maxLength={4}
+                value={codeNew}
+                onChange={(e) => setCodeNew(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                placeholder="4 numbers"
+              />
+              <label htmlFor="code-new2">Same 4 numbers again</label>
+              <input
+                id="code-new2"
+                type="text"
+                inputMode="numeric"
+                autoComplete="off"
+                maxLength={4}
+                value={codeNew2}
+                onChange={(e) => setCodeNew2(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                placeholder="4 numbers again"
+              />
+              {codeError && <p className="error">{codeError}</p>}
+              {codeSuccess && <p className="success">{codeSuccess}</p>}
+              <button type="submit" className="btn">
+                {gran.pin ? 'Change the code' : 'Set the code'}
+              </button>
+            </form>
+            <h3>Switch granny</h3>
+            <p>Leave {firstName(gran)}’s page and go back to the front door, where the family picks who’s cooking today.</p>
+            <button type="button" className="btn" onClick={switchGran}>
+              Switch granny
+            </button>
             <h3>Legacy sync</h3>
             <p>
               The link to Legacy of You lives in the small bubble at the
@@ -1078,19 +1794,20 @@ export default function App() {
             <p>
               <strong>Right now: </strong>
               {legacyLinked
-                ? `Linked to Ellen’s Legacy life (${data.legacyLink.email}). ${syncQueue.length} ${syncQueue.length === 1 ? 'thing' : 'things'} waiting to travel — nothing has been sent yet, the sending step still needs the Legacy key from Ellen’s Legacy settings.`
+                ? `Linked to ${gran.name}’s Legacy life (${data.legacyLink.email}). ${syncQueue.length} ${syncQueue.length === 1 ? 'thing' : 'things'} waiting to travel — nothing has been sent yet, the sending step still needs the Legacy key from ${firstName(gran)}’s Legacy settings.`
                 : 'Not linked yet — tap the bubble to connect.'}
             </p>
             <p>
-              <button type="button" className="btn" onClick={() => { setView('home'); setSyncOpen(true) }}>
+              <button type="button" className="btn" onClick={() => { setView('home'); openSync() }}>
                 Open the sync bubble
               </button>
             </p>
             <h3>Delete my page</h3>
             <p>
-              This removes everything on this device’s copy of Gran’s page —
-              stories, recipes, wisdom, questions, drafts, invites, and
-              feedback notes — and starts again with the sample page. It
+              This removes everything on {firstName(gran)}’s page — stories,
+              recipes, wisdom, questions, drafts, invites, and feedback
+              notes — and the Legacy link and sign-in too. Her account
+              itself stays, so the family can start her page again. It
               cannot be undone on this device.
             </p>
             {!deleteArmed ? (
@@ -1101,7 +1818,7 @@ export default function App() {
               <div className="consent-box">
                 <p>
                   <strong>Are you sure?</strong> This deletes this device’s
-                  copy of Gran’s page. Take the export first if you want to
+                  copy of {firstName(gran)}’s page. Take the export first if you want to
                   keep anything.
                 </p>
                 <button type="button" className="btn" onClick={deletePage}>
@@ -1109,6 +1826,30 @@ export default function App() {
                 </button>
                 <button type="button" className="btn secondary" onClick={() => setDeleteArmed(false)}>
                   Keep my page
+                </button>
+              </div>
+            )}
+            <h3>Remove {firstName(gran)}’s account</h3>
+            <p>
+              This removes {firstName(gran)}’s whole account from this device —
+              her page, her family code, her Legacy link and sign-in. Take
+              the export first if you want to keep anything.
+            </p>
+            {!removeArmed ? (
+              <button type="button" className="btn secondary" onClick={() => setRemoveArmed(true)}>
+                Remove {firstName(gran)}’s account
+              </button>
+            ) : (
+              <div className="consent-box">
+                <p>
+                  <strong>Remove {gran.name}’s account for good?</strong>{' '}
+                  Her page and everything on it goes with it.
+                </p>
+                <button type="button" className="btn" onClick={() => removeGran(gran.id)}>
+                  Yes, remove the account
+                </button>
+                <button type="button" className="btn secondary" onClick={() => setRemoveArmed(false)}>
+                  Keep the account
                 </button>
               </div>
             )}
@@ -1127,17 +1868,37 @@ export default function App() {
     )
   }
 
-  /* ---------- Home view ---------- */
+  /* ---------- Home view — one gran's page ---------- */
+  const granIntro =
+    gran.id === 'ellen-bancroft'
+      ? 'Jason Ozarko’s grandmother — and the inspiration for Legacy of You. This is her page: her stories, her recipes, and her wisdom, gathered by her family, in her own voice.'
+      : `${gran.name}’s page: her stories, her recipes, and her wisdom, gathered by her family, in her own voice.`
   return (
     <div className="page">
       <p className="eyebrow">OnlyGrans — a page of her own</p>
-      <img className="hero-img" src="/hero-kitchen-table.webp" alt="A warm kitchen table with a teapot, cups, flowers, and a stack of recipe cards in morning light" />
-      <h1>Ellen Bancroft</h1>
       <p>
-        Jason Ozarko’s grandmother — and the inspiration for Legacy of You.
-        This is her page: her stories, her recipes, and her wisdom, gathered
-        by her family, in her own voice.
+        <button type="button" className="btn quiet" onClick={switchGran}>
+          ← Switch granny
+        </button>
       </p>
+      <img className="hero-img" src="/hero-kitchen-table.webp" alt="A warm kitchen table with a teapot, cups, flowers, and a stack of recipe cards in morning light" />
+      <h1>{gran.name}</h1>
+      <p>{granIntro}</p>
+      {!gran.pin && !pinBannerDismissed && (
+        <div className="consent-box">
+          <p>
+            <strong>Set {firstName(gran)}’s 4-digit family code</strong> so
+            only family opens her page. The family sets it once and writes
+            it down — Gran just taps the 4 numbers.
+          </p>
+          <button type="button" className="btn" onClick={() => { setSettingsTab('account'); setView('settings') }}>
+            Set the code
+          </button>
+          <button type="button" className="btn secondary" onClick={() => setPinBannerDismissed(true)}>
+            Not now
+          </button>
+        </div>
+      )}
       <div className="counters">
         <div className="counter"><b>{data.stories.length}</b><span>Stories</span></div>
         <div className="counter"><b>{data.recipes.length}</b><span>Recipes</span></div>
@@ -1499,6 +2260,8 @@ export default function App() {
         Family-only, always. No ads, no paywall — just Gran’s page and the people who love her.
         <br />
         <button type="button" className="btn quiet" onClick={() => setView('settings')}>Settings</button>
+        {' · '}
+        <button type="button" className="btn quiet" onClick={switchGran}>Switch granny</button>
       </p>
       {syncBubble}
       {syncPanel}
