@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>application-identifier</key>
+	<string>$(AppIdentifierPrefix)ca.onlygrans.app</string>
+	<!-- get-task-allow false = release build (what ships to TestFlight).
+	     Xcode manages this per-configuration for local Debug runs. -->
+	<key>get-task-allow</key>
+	<false/>
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.ca.onlygrans.app</string>
+	</array>
+	<!-- Universal Links need a domain, and none is owned yet — so this
+	     list is deliberately EMPTY. Do not invent a domain here. When
+	     Jason buys one (onlygransfamily.ca + .com is the clean pair),
+	     add "applinks:<that domain>" and ship the matching
+	     apple-app-site-association file on the domain. Until then the
+	     widget and invites use the onlygrans:// URL scheme instead. -->
+	<key>com.apple.developer.associated-domains</key>
+	<array/>
+</dict>
+</plist>
