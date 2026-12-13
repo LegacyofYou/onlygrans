@@ -11,7 +11,7 @@ button, input, textarea, select {
   font-family: Georgia, 'Times New Roman', serif;
   font-size: 1rem;
 }
-.page { max-width: 720px; margin: 0 auto; padding: 0 16px 48px; }
+.page { max-width: 720px; margin: 0 auto; padding: 0 16px 120px; }
 .hero-img { width: 100%; border-radius: 16px; display: block; margin: 16px 0 8px; }
 .eyebrow { color: #8a6d4b; letter-spacing: .04em; text-transform: uppercase; font-size: .85rem; margin: 20px 0 4px; }
 h1 { font-size: 2.4rem; margin: 0 0 8px; line-height: 1.15; }
@@ -68,6 +68,20 @@ textarea { min-height: 90px; resize: vertical; }
 .recipe-photo { border-radius: 10px; margin: 8px 0; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
+/* Front door — one card per granny, plus the entry pad. */
+.gran-grid { display: grid; gap: 12px; margin: 16px 0; }
+.gran-card h3 { margin-top: 0; }
+.pin-dots { display: flex; gap: 12px; margin: 16px 0 8px; }
+.pin-dot { width: 18px; height: 18px; border-radius: 50%; border: 2px solid #8a5a2b; background: #fff; }
+.pin-dot.filled { background: #8a5a2b; }
+.pin-keys { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; max-width: 280px; margin: 8px 0; }
+.pin-key {
+  font-size: 1.4rem; padding: 14px 0; border-radius: 12px;
+  border: 1px solid #cbb894; background: #fffdf7; color: #3a2e22; cursor: pointer;
+}
+.pin-key:hover { background: #f7f0e3; }
+.pin-key.wide { grid-column: span 3; font-size: 1rem; padding: 10px 0; }
+
 /* Legacy of You sync link — small bubble, bottom corner, same warm palette. */
 .sync-bubble {
   position: fixed; right: 14px; bottom: 14px; z-index: 40;
@@ -101,6 +115,6 @@ textarea { min-height: 90px; resize: vertical; }
 }
 @media (max-width: 480px) {
   h1 { font-size: 2rem; }
-  .page { padding: 0 14px 40px; }
+  .page { padding: 0 14px 110px; }
   .btn.big { width: 100%; }
 }
