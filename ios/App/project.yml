@@ -22,6 +22,15 @@ targets:
       - path: App
         excludes:
           - "**/*.entitlements"
+          # public/ must NOT be added file-by-file: XcodeGen flattens
+          # individual resources to the bundle root, so public/index.html
+          # lands as index.html and Capacitor dies on launch looking
+          # for public/index.html (HoistBid builds 1-2, Dec 18-19 2026;
+          # same failure as Legacy build 20). The folder reference
+          # below preserves the public/ directory inside the bundle.
+          - "public/**"
+      - path: App/public
+        type: folder
     dependencies:
       - package: CapApp-SPM
         product: CapApp-SPM
